@@ -134,6 +134,9 @@ invisibility-features:
   # Allow staff with vanishpp.invsee to shift-right-click a player to view their inventory.
   invsee-shift-click: true
 
+  # Only allow the shift-right-click shortcut while the staff member is vanished.
+  invsee-shift-click-requires-vanish: false
+
 # --- [ VANISH EFFECTS ] ---
 # Advanced packet-level hiding techniques.
 vanish-effects:

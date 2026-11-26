@@ -71,6 +71,7 @@ public class PlayerListener implements Listener {
     private final Map<UUID, UUID> msgReplyTargets = new ConcurrentHashMap<>();
     // Holds permission attachments for OpenInv/InvSee++ sessions — removed on inventory close
     private final Map<UUID, org.bukkit.permissions.PermissionAttachment> invseeAttachments = new ConcurrentHashMap<>();
+    private final Map<UUID, ItemStack[]> invseeSnapshots = new ConcurrentHashMap<>();
 
     public PlayerListener(Vanishpp plugin) {
         this.plugin = plugin;
@@ -1133,10 +1134,12 @@ public class PlayerListener implements Listener {
         if (!viewer.isSneaking()) return;
         if (!(event.getRightClicked() instanceof Player target)) return;
         if (!config.invseeShiftClick) return;
+        if (config.invseeShiftClickRequiresVanish && !plugin.isVanished(viewer)) return;
         if (!viewer.hasPermission("vanishpp.invsee")) return;
 
         event.setCancelled(true);
         boolean canModify = viewer.hasPermission("vanishpp.invsee.modify");
+        logInvseeOpen(viewer, target, canModify);
 
         // ── OpenInv ──────────────────────────────────────────────────────────
         if (Bukkit.getPluginManager().isPluginEnabled("OpenInv")) {
@@ -1160,7 +1163,8 @@ public class PlayerListener implements Listener {
 
         // ── Fallback: direct pointer (no armor/offhand) ───────────────────────
         plugin.invseeTargets.put(viewer.getUniqueId(), target);
-        if (!canModify) plugin.invseeViewOnly.add(viewer.getUniqueId());
+        if (canModify) invseeSnapshots.put(viewer.getUniqueId(), snapshot(target));
+        else plugin.invseeViewOnly.add(viewer.getUniqueId());
         viewer.openInventory(target.getInventory());
 
         long now = System.currentTimeMillis();
@@ -1192,34 +1196,43 @@ public class PlayerListener implements Listener {
         }
     }
 
+    // View only locks the whole view, the viewer's own inventory included: a double-click
+    // (COLLECT_TO_CURSOR) in the bottom inventory pulls matching stacks out of the top one.
+    // InventoryCreativeEvent extends InventoryClickEvent, so this covers it too.
     @EventHandler(priority = EventPriority.LOWEST)
     public void onInvseeClickLock(InventoryClickEvent event) {
-        if (!(event.getWhoClicked() instanceof Player viewer)) return;
-        if (!plugin.invseeViewOnly.contains(viewer.getUniqueId())) return;
-        int raw = event.getRawSlot();
-        int topSize = event.getView().getTopInventory().getSize();
-        if (raw >= 0 && raw < topSize) {
+        if (event.getWhoClicked() instanceof Player viewer && isInvseeViewOnly(viewer))
             event.setCancelled(true);
-        } else if (event.getAction() == org.bukkit.event.inventory.InventoryAction.MOVE_TO_OTHER_INVENTORY) {
-            event.setCancelled(true);
-        }
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onInvseeDragLock(org.bukkit.event.inventory.InventoryDragEvent event) {
-        if (!(event.getWhoClicked() instanceof Player viewer)) return;
-        if (!plugin.invseeViewOnly.contains(viewer.getUniqueId())) return;
-        int topSize = event.getView().getTopInventory().getSize();
-        for (int raw : event.getRawSlots()) {
-            if (raw < topSize) { event.setCancelled(true); return; }
-        }
+        if (event.getWhoClicked() instanceof Player viewer && isInvseeViewOnly(viewer))
+            event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onInvseeDropLock(PlayerDropItemEvent event) {
+        if (isInvseeViewOnly(event.getPlayer())) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onInvseeSwapLock(PlayerSwapHandItemsEvent event) {
+        if (isInvseeViewOnly(event.getPlayer())) event.setCancelled(true);
+    }
+
+    private boolean isInvseeViewOnly(Player viewer) {
+        return plugin.invseeViewOnly.contains(viewer.getUniqueId());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onInvseeClose(InventoryCloseEvent event) {
         if (!(event.getPlayer() instanceof Player viewer)) return;
-        plugin.invseeTargets.remove(viewer.getUniqueId());
+        Player target = plugin.invseeTargets.remove(viewer.getUniqueId());
         plugin.invseeViewOnly.remove(viewer.getUniqueId());
+        ItemStack[] before = invseeSnapshots.remove(viewer.getUniqueId());
+        // Close fires on the viewer's thread, the same thread its clicks changed the target's inventory on.
+        if (target != null && before != null) logInvseeChanges(viewer, target, before);
         org.bukkit.permissions.PermissionAttachment att = invseeAttachments.remove(viewer.getUniqueId());
         if (att != null) att.remove();
     }
@@ -1227,15 +1240,54 @@ public class PlayerListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onInvseeTargetQuit(PlayerQuitEvent event) {
         UUID targetId = event.getPlayer().getUniqueId();
-        plugin.invseeTargets.entrySet().removeIf(e -> {
-            if (!e.getValue().getUniqueId().equals(targetId)) return false;
-            Player viewer = Bukkit.getPlayer(e.getKey());
-            if (viewer != null) {
-                plugin.invseeViewOnly.remove(e.getKey());
-                viewer.closeInventory();
-            }
-            return true;
+        // The entries stay until onInvseeClose, which logs the edit diff and cleans up.
+        plugin.invseeTargets.forEach((viewerId, target) -> {
+            if (!target.getUniqueId().equals(targetId)) return;
+            Player viewer = Bukkit.getPlayer(viewerId);
+            if (viewer != null)
+                plugin.getVanishScheduler().runEntity(viewer, viewer::closeInventory, null);
         });
+    }
+
+    private void logInvseeOpen(Player viewer, Player target, boolean canModify) {
+        org.bukkit.Location loc = target.getLocation();
+        plugin.getLogger().info("invsee: " + viewer.getName() + " opened " + target.getName() + "'s inventory ("
+                + (canModify ? "can edit" : "view only") + ") at " + loc.getWorld().getName()
+                + " " + loc.getBlockX() + " " + loc.getBlockY() + " " + loc.getBlockZ());
+    }
+
+    private static ItemStack[] snapshot(Player target) {
+        ItemStack[] contents = target.getInventory().getContents();
+        ItemStack[] copy = new ItemStack[contents.length];
+        for (int i = 0; i < contents.length; i++)
+            if (contents[i] != null) copy[i] = contents[i].clone();
+        return copy;
+    }
+
+    private void logInvseeChanges(Player viewer, Player target, ItemStack[] before) {
+        Map<String, Integer> delta = new LinkedHashMap<>();
+        for (ItemStack item : before) countItem(delta, item, -1);
+        for (ItemStack item : target.getInventory().getContents()) countItem(delta, item, 1);
+
+        StringJoiner changes = new StringJoiner(", ");
+        delta.forEach((name, amount) -> {
+            if (amount != 0) changes.add((amount > 0 ? "+" : "") + amount + " " + name);
+        });
+        if (changes.length() == 0) return;
+        plugin.getLogger().info("invsee: " + viewer.getName() + " changed " + target.getName() + "'s inventory: " + changes);
+    }
+
+    private static void countItem(Map<String, Integer> delta, ItemStack item, int sign) {
+        if (item == null || item.getType().isAir()) return;
+        delta.merge(itemLabel(item), sign * item.getAmount(), Integer::sum);
+    }
+
+    private static String itemLabel(ItemStack item) {
+        String label = item.getType().getKey().getKey();
+        if (item.hasItemMeta() && item.getItemMeta().hasDisplayName())
+            label += " (" + net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
+                    .serialize(item.getItemMeta().displayName()) + ")";
+        return label;
     }
 
 }

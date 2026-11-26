@@ -47,7 +47,7 @@ public class ConfigManager {
     // Invisibility Features
     public boolean enableNightVision, enableFly, disableMobTarget, disableHunger, silentChests, ignoreProjectiles;
     public boolean preventRaid, preventSculk, preventTrample, hideTabComplete, preventSleeping, preventEntityInteract;
-    public boolean preventAccidentalChat, godMode, preventPotions, disableFlyOnUnvanish, invseeShiftClick;
+    public boolean preventAccidentalChat, godMode, preventPotions, disableFlyOnUnvanish, invseeShiftClick, invseeShiftClickRequiresVanish;
 
     // Appearance extras
     public boolean staffGlowEnabled;
@@ -234,6 +234,7 @@ public class ConfigManager {
         godMode = config.getBoolean("invisibility-features.god-mode", true);
         preventPotions = config.getBoolean("invisibility-features.prevent-potion-effects", false);
         invseeShiftClick = config.getBoolean("invisibility-features.invsee-shift-click", true);
+        invseeShiftClickRequiresVanish = config.getBoolean("invisibility-features.invsee-shift-click-requires-vanish", false);
         voiceChatEnabled = config.getBoolean("hooks.simple-voice-chat.enabled", true);
         voiceChatIsolate = config.getBoolean("hooks.simple-voice-chat.isolate-vanished-players", true);
         simulateEssentialsMessages = config.getBoolean("hooks.essentials.simulate-join-leave", false);
